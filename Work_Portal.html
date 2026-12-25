@@ -30,9 +30,10 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0;opacity:0;transiti
 const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2v5XdLELmuQqjxXOpN4QRPpeGaTL6TW4I4z4WRBuKC6V-JTA/exec';
 
 /* All screens come from the Apps Script address above and run in the frame.
- * This page only helps them with two things:
+ * This page only helps them with three things:
  * 1. it keeps entries that are not saved yet on this device,
- * 2. it turns reports into PDF files, so Google's limits do not matter.
+ * 2. it turns reports into PDF files, so Google's limits do not matter,
+ * 3. it asks the device for a fingerprint, face or PIN, which browsers allow only here.
  * It never talks to the server itself. Developed by Sourav */
 (function () {
   const frame = document.getElementById('app'), wait = document.getElementById('wait'), text = document.getElementById('text');
@@ -55,7 +56,9 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
   };
 
   const FN = {
-    hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can }; },
+    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 2, keys: await hasKeys() }; },
+    passkey: a => passkey(a),
+    reload() { setTimeout(() => location.reload(), 50); return true; },
     set: store.set, del: store.del,
     busy(a) { busy = a.n; return true; },
     async pdf(a) { const bytes = await makePdf(a.doc, a.receipts || []); const name = fileName(a.doc.file) + '.pdf'; if (a.save) { download(new Blob([bytes], { type: 'application/pdf' }), name); return { name }; } return { name, data: await base64(bytes) }; },
@@ -80,6 +83,30 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
       'Google is taking longer than usual. <a href="">Try again</a>. If it keeps happening, you may be signed in to several Google accounts: open this page in a private window.';
   }, 20000);
   frame.src = url.href;
+
+  /* ------------------------------ fingerprint, face or PIN ------------------------------
+   * The device keeps the secret key. This page passes on a question from the server and
+   * the signed answer. The server checks it; nothing secret passes through here. */
+  const text64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const bytes64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  async function hasKeys() { try { return !!(window.isSecureContext && window.PublicKeyCredential && navigator.credentials && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; } }
+  async function passkey(a) {
+    const question = new TextEncoder().encode(a.challenge), ids = (a.ids || []).map(i => ({ type: 'public-key', id: bytes64(i) }));
+    try {
+      if (a.op === 'create') {
+        const c = await navigator.credentials.create({ publicKey: {
+          challenge: question, rp: { id: location.hostname, name: 'Work Portal' }, user: { id: new TextEncoder().encode(a.user), name: a.user, displayName: a.name }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+          authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' }, attestation: 'none', excludeCredentials: ids, timeout: 120000 } });
+        const r = c.response, key = r.getPublicKey && r.getPublicKey(); if (!key) throw new Error('This browser is too old for fingerprint sign-in. Please update it.');
+        return { id: text64(c.rawId), key: text64(key), client: text64(r.clientDataJSON), auth: text64(r.getAuthenticatorData()) };
+      }
+      const c = await navigator.credentials.get({ publicKey: { challenge: question, rpId: location.hostname, allowCredentials: ids, userVerification: 'required', timeout: 120000 } }), r = c.response;
+      return { id: text64(c.rawId), client: text64(r.clientDataJSON), auth: text64(r.authenticatorData), sig: text64(r.signature), user: r.userHandle ? new TextDecoder().decode(r.userHandle) : '' };
+    } catch (e) {
+      const why = { NotAllowedError: 'It was cancelled, or it took too long. Please try again.', InvalidStateError: 'This device is already set up for your account.', NotSupportedError: 'This device cannot be used for fingerprint sign-in.', SecurityError: 'Fingerprint sign-in works only on the website of the portal.' }[e.name];
+      throw new Error(why || e.message);
+    }
+  }
 
   /* ------------------------------ files ------------------------------ */
   function fileName(s) { return String(s || 'Report').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120); }
@@ -120,7 +147,7 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
       if (b.t === 'text') { font(9.5, b.strong ? [122, 82, 0] : INK, b.strong); const lines = pdf.splitTextToSize(plain(b.text), W - 2 * M); room(lines.length * 13 + 6); pdf.text(lines, M, y + 4); y += lines.length * 13 + 6; }
       if (b.t === 'facts') {
         const body = []; for (let i = 0; i < b.items.length; i += 2) { const p = b.items[i], q = b.items[i + 1] || ['', '']; body.push([plain(p[0]), plain(p[1]), plain(q[0]), plain(q[1])]); }
-        pdf.autoTable({ startY: y, margin: { left: M, right: M, bottom: B }, body, theme: 'plain', styles: { font: 'helvetica', fontSize: 9.5, cellPadding: 4, textColor: INK }, alternateRowStyles: { fillColor: [246, 249, 250] }, columnStyles: { 0: { textColor: SOFT, cellWidth: 95 }, 1: { fontStyle: 'bold' }, 2: { textColor: SOFT, cellWidth: 95 }, 3: { fontStyle: 'bold' } } });
+        pdf.autoTable({ startY: y, margin: { left: M, right: M, bottom: B }, body, theme: 'plain', styles: { font: 'helvetica', fontSize: 9.5, cellPadding: 4, textColor: INK }, alternateRowStyles: { fillColor: [246, 249, 250] }, columnStyles: { 0: { textColor: SOFT, cellWidth: 95 }, 1: { fontStyle: 'bold', cellWidth: (W - 2 * M - 190) / 2 }, 2: { textColor: SOFT, cellWidth: 95 }, 3: { fontStyle: 'bold', cellWidth: (W - 2 * M - 190) / 2 } } });
         y = pdf.lastAutoTable.finalY + 14;
       }
       if (b.t === 'table') {
