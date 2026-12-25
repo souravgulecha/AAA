@@ -56,12 +56,13 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
   };
 
   const FN = {
-    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 2, keys: await hasKeys() }; },
+    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 3, keys: await hasKeys() }; },
     passkey: a => passkey(a),
     reload() { setTimeout(() => location.reload(), 50); return true; },
     set: store.set, del: store.del,
     busy(a) { busy = a.n; return true; },
     async pdf(a) { const bytes = await makePdf(a.doc, a.receipts || []); const name = fileName(a.doc.file) + '.pdf'; if (a.save) { download(new Blob([bytes], { type: 'application/pdf' }), name); return { name }; } return { name, data: await base64(bytes) }; },
+    save(a) { const raw = atob(a.data), b = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) b[i] = raw.charCodeAt(i); const end = { 'application/pdf': '.pdf', 'image/png': '.png', 'image/jpeg': '.jpg' }[a.mime]; if (!end) throw new Error('This kind of file cannot be saved.'); download(new Blob([b], { type: a.mime }), fileName(a.name) + end); return true; },
     file(a) { download(new Blob(['\ufeff' + a.text], { type: 'text/csv;charset=utf-8' }), fileName(a.name) + '.csv'); return true; }
   };
 
@@ -134,12 +135,13 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
     ['Body', 'bold', 'adobe-fonts/source-sans@3.052R/TTF/SourceSans3-Semibold.ttf', 'sha384-cKbkwqTMPBkCkgCyKHlggrbkZbRi/d9c4F6lN5ChXph7AkInwD/wdZ/z4/EhDdA9'],
     ['Title', 'normal', 'adobe-fonts/source-serif@4.005R/TTF/SourceSerif4-Semibold.ttf', 'sha384-XCJDibuEbTkHDsiUXlhl26B+NmQBTOihuI0YwAo5Vn4ANwAOir+s37NxanYDllbM']
   ];
-  let fontFiles = null;
-  const loadFonts = () => fontFiles || (fontFiles = Promise.all(FONTS.map(f => fetch('https://cdn.jsdelivr.net/gh/' + f[2], { integrity: f[3], mode: 'cors' }).then(r => { if (!r.ok) throw new Error('font'); return r.arrayBuffer(); }).then(base64))).catch(() => { fontFiles = null; return null; }));
+  const LETTER_FONTS = [['Text', 'normal', 'adobe-fonts/source-serif@4.005R/TTF/SourceSerif4-Regular.ttf', 'sha384-qSjuWn7hwDqasntcJbNn/2tzw1AWZRRGAIndalJR+F/6BvJM+v5XAiv5F8rHAhea'], ['Text', 'bold', FONTS[2][2], FONTS[2][3]]];
+  const fontFiles = {};
+  const loadFonts = (list, name) => fontFiles[name] || (fontFiles[name] = Promise.all(list.map(f => fetch('https://cdn.jsdelivr.net/gh/' + f[2], { integrity: f[3], mode: 'cors' }).then(r => { if (!r.ok) throw new Error('font'); return r.arrayBuffer(); }).then(base64))).catch(() => { delete fontFiles[name]; return null; }));
 
   async function makeInvoice(v, doc) {
     await lib('pdf'); await lib('table');
-    const pdf = new jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true }), W = 595.28, H = 841.89, M = 54, own = await loadFonts();
+    const pdf = new jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true }), W = 595.28, H = 841.89, M = 54, own = await loadFonts(FONTS, 'invoice');
     if (own) FONTS.forEach((f, i) => { const n = f[0] + f[1] + '.ttf'; pdf.addFileToVFS(n, own[i]); pdf.addFont(n, f[0], f[1]); });
     const BLACK = [28, 32, 36], GREY = [96, 104, 110], HAIR = [214, 219, 222], X = 376, R = W - M; // X: the right-hand column
     const clean = x => own ? String(x === undefined || x === null ? '' : x).replace(/\u00a0/g, ' ').replace(/[^\n\x20-\x7e\xa1-\u024f\u2010-\u2026\u20b9]+/g, '?') : plain(x), cash = x => String(x).replace(/^-?/, m => m + (own ? '\u20b9' : 'Rs. '));
@@ -205,8 +207,126 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
     return pdf.output('arraybuffer');
   }
 
+  /* ------------------------------ letters ------------------------------
+   * Agreements and letters on the letterhead of the firm. The first page has the
+   * letterhead, the others only a foot with the page number. */
+  async function makeLetter(v, doc) {
+    await lib('pdf'); const own = await loadFonts(LETTER_FONTS, 'letter');
+    // Signatures never stand alone on a page: the text is set a little tighter until they fit, or the last paragraph goes with them.
+    let out; for (const k of [1, 0.98, 0.96, 0.94]) { out = letterPages(v, doc, own, k, false); if (!out.lonely) break; }
+    return (out.lonely ? letterPages(v, doc, own, 1, true) : out).pdf.output('arraybuffer');
+  }
+  function letterPages(v, doc, own, k, keep) {
+    const pdf = new jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true }), W = 595.28, H = 841.89, M = 54, R = W - M, BLACK = [21, 24, 27], BODY = 10.5 * k;
+    if (own) LETTER_FONTS.forEach((f, i) => { const n = f[0] + f[1] + '.ttf'; pdf.addFileToVFS(n, own[i]); pdf.addFont(n, f[0], f[1]); });
+    const clean = x => own ? String(x === undefined || x === null ? '' : x).replace(/\u00a0/g, ' ').replace(/[^\n\x20-\x7e\xa1-\u024f\u2010-\u2026\u20b9]+/g, '?') : plain(x);
+    const pen = (b, size) => { pdf.setFont(own ? 'Text' : 'times', b ? 'bold' : 'normal'); pdf.setFontSize(size || BODY); pdf.setTextColor(...BLACK); };
+    pdf.setProperties({ title: clean(doc.file || v.title), author: clean(v.firm) });
+    try { pdf.addImage(v.back, 'PNG', 0, 0, W, H, 'letterhead', 'FAST'); } catch (e) { console.warn('Letterhead not printed', e); }
+    let y = 172, END = 778, lonely = false; const LEAD = 14.2 * k;
+    const page = () => { pdf.addPage(); y = 62; END = H - 58; }, room = n => { if (y + n > END) page(); };
+    /** Words with their weight. A word may change its weight in the middle. */
+    const words = (runs, size) => {
+      const out = [[]]; runs.forEach(r => clean(r.t).split(/( +)/).forEach(p => { if (!p) return; if (/^ +$/.test(p)) { if (out[out.length - 1].length) out.push([]); } else out[out.length - 1].push({ t: p, b: r.b }); }));
+      return out.filter(w => w.length).map(w => { const segs = w.map(s => { pen(s.b, size); return Object.assign({ w: pdf.getTextWidth(s.t) }, s); }); return { segs, w: segs.reduce((a, s) => a + s.w, 0) }; });
+    };
+    /** Writes a paragraph. Lines are stretched to the margin, except the last one. */
+    const para = (runs, o) => {
+      const x = o.x || M, wide = R - x, size = o.size || BODY, lead = o.lead || LEAD, list = [], all = words(runs, size); pen(false, size); const gap = pdf.getTextWidth(' ');
+      all.forEach(w => { if (w.w <= wide) return list.push(w); const s = w.segs[0]; pen(s.b, size); let t = w.segs.map(z => z.t).join(''); while (t) { let n = t.length; while (n > 1 && pdf.getTextWidth(t.slice(0, n)) > wide) n--; list.push({ segs: [{ t: t.slice(0, n), b: s.b, w: pdf.getTextWidth(t.slice(0, n)) }], w: pdf.getTextWidth(t.slice(0, n)) }); t = t.slice(n); } });
+      const rows = []; let row = [], len = 0; list.forEach(w => { if (row.length && len + gap + w.w > wide) { rows.push(row); row = []; len = 0; } len += (row.length ? gap : 0) + w.w; row.push(w); }); if (row.length) rows.push(row);
+      rows.forEach((r, i) => {
+        room(lead * (i === 0 && rows.length > 1 && !o.tight ? 2 : 1)); if (i === 0 && o.mark) o.mark(y);
+        const sum = r.reduce((a, w) => a + w.w, 0), spare = wide - sum, g = i < rows.length - 1 && r.length > 1 && !o.left ? Math.min(spare / (r.length - 1), gap * 4) : gap; let at = o.center ? x + (wide - sum - gap * (r.length - 1)) / 2 : x;
+        const from = at; r.forEach(w => { w.segs.forEach(s => { pen(s.b, size); pdf.text(s.t, at, y); at += s.w; }); at += g; });
+        if (o.under) { pdf.setDrawColor(...BLACK); pdf.setLineWidth(0.8); pdf.line(from, y + 3.2, at - g, y + 3.2); }
+        y += lead;
+      });
+      y += (o.after === undefined ? 6 : o.after) * k;
+    };
+    const bolder = r => r.map(x => ({ t: x.t, b: true })), list = v.blocks, last = keep ? list.findIndex(b => b.k === 'sign') - 1 : -1;
+    list.forEach((b, i) => {
+      if (i === last) page();
+      if (b.k === 'title' || b.k === 'center') { para(bolder(b.r), { size: 14.5, lead: 19, under: true, center: b.k === 'center', left: true, after: 12 }); }
+      else if (b.k === 'head') { const two = list[i + 1] && list[i + 1].k === 'head'; room(LEAD * (two ? 5 : 3.2)); y += i && list[i - 1].k !== 'rule' ? 4 : 0; para(bolder(b.r), { left: true, after: 4 }); }
+      else if (b.k === 'p') para(b.r, {}); else if (b.k === 'in') para(b.r, { x: M + 20 }); else if (b.k === 'line') { if (i && list[i - 1].k !== 'line') y += 4; para(b.r, { left: true, after: 0, tight: true }); if (!list[i + 1] || list[i + 1].k !== 'line') y += list[i + 1] && list[i + 1].k === 'gap' ? 0 : 8; }
+      else if (b.k === 'box') para(b.r, { x: M + 38, mark: at => { pdf.setDrawColor(...BLACK); pdf.setLineWidth(0.8); pdf.rect(M + 21, at - 8, 8.5, 8.5); if (b.on) { pdf.setLineWidth(1.4); pdf.line(M + 22.8, at - 3.6, M + 24.8, at - 1.4); pdf.line(M + 24.8, at - 1.4, M + 28.2, at - 6.4); } } });
+      else if (b.k === 'li' || b.k === 'li2') { const x = M + (b.k === 'li' ? 36 : 62); para(b.r, { x, after: 4, mark: at => { pdf.setLineWidth(0.7); pdf.setDrawColor(...BLACK); pdf.setFillColor(...BLACK); pdf.circle(x - 13, at - 3.4, 1.7, b.k === 'li' ? 'F' : 'S'); } }); }
+      else if (b.k === 'rule') { if (y < 70 || y + 40 > END) return;  pdf.setDrawColor(154, 163, 168); pdf.setLineWidth(0.9); pdf.line(M, y - 2, R, y - 2); y += 17 * k; }
+      else if (b.k === 'gap') { room(96); y += 44; }
+      else if (b.k === 'row') {
+        const mid = M + 156; pen(b.head, 10); const val = pdf.splitTextToSize(clean(/^_+$/.test(b.v) ? '' : b.v), R - mid - 14), key = pdf.splitTextToSize(clean(b.a), mid - M - 14), h = Math.max(val.length, key.length, 1) * 13 + 9; room(h);
+        const top_ = y - 10; pdf.setDrawColor(110, 118, 123); pdf.setLineWidth(0.6); pdf.rect(M, top_, mid - M, h); pdf.rect(mid, top_, R - mid, h); pdf.text(key, M + 7, top_ + 14.5); pdf.text(val, mid + 7, top_ + 14.5); y += h; if (!list[i + 1] || list[i + 1].k !== 'row') y += 12;
+      } else if (b.k === 'sign') {
+        if (y + 96 > END) { page(); lonely = true; } y += Math.min(62, Math.max(50, END - y - 46)); const x = M + 330; pen(true); pdf.text(clean(b.who), M, y); pdf.text(clean('CA. ' + v.partner), x, y); pen(false); pdf.text('(Partner)', x, y + LEAD); pdf.text('Date: ________________', M, y + LEAD * 2.1); pdf.text('Date: ________________', x, y + LEAD * 2.1); y += LEAD * 3;
+      }
+    });
+    const n = pdf.getNumberOfPages(), foot = clean([v.firm].concat(v.branches || []).join('  |  '));
+    for (let i = 2; i <= n; i++) { pdf.setPage(i); pdf.setDrawColor(200, 206, 210); pdf.setLineWidth(0.5); pdf.line(M, H - 44, R, H - 44); pen(false, 9); pdf.text(foot, M, H - 30); pdf.text('Page ' + i + ' of ' + n, R, H - 30, { align: 'right' }); }
+    return { pdf, lonely };
+  }
+
+  /* ------------------------------ the guide ------------------------------
+   * A manual: cover, contents with page numbers, chapters. */
+  async function makeGuide(g) {
+    await lib('pdf');
+    const pdf = new jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true }), W = 595.28, H = 841.89, M = 54, R = W - M, own = await loadFonts(FONTS, 'invoice'), TOP = 74, END = H - 62;
+    if (own) FONTS.forEach((f, i) => { const n = f[0] + f[1] + '.ttf'; pdf.addFileToVFS(n, own[i]); pdf.addFont(n, f[0], f[1]); });
+    const clean = x => own ? String(x === undefined || x === null ? '' : x).replace(/\u00a0/g, ' ').replace(/[^\n\x20-\x7e\xa1-\u024f\u2010-\u2026\u20b9]+/g, '?') : plain(x), WHITE = [255, 255, 255], MIST = [196, 216, 227], LIME = [155, 216, 132], SKY = [230, 240, 246], SAND = [252, 242, 220], AMBER = [138, 90, 0], MINT = [228, 243, 222], LEAF = [47, 122, 27], HAIR = [221, 230, 235];
+    const pen = (face, size, color) => { pdf.setFont(own ? (face === 'title' ? 'Title' : 'Body') : face === 'title' ? 'times' : 'helvetica', face === 'bold' || (face === 'title' && !own) ? 'bold' : 'normal'); pdf.setFontSize(size); pdf.setTextColor(...(color || INK)); };
+    const put = (t, x, y, o) => pdf.text(clean(t), x, y, o);
+    /** Splits pieces of text into lines that fit. */
+    const lay = (runs, wide, size, allBold) => {
+      const words = []; let glue = false;
+      runs.forEach(r => clean(r.t).split(/( +)/).forEach(p => { if (!p) return; if (/^ +$/.test(p)) { glue = false; return; } const b = allBold || r.b; pen(b ? 'bold' : '', size); const seg = { t: p, b, w: pdf.getTextWidth(p) }; if (glue) { const l = words[words.length - 1]; l.s.push(seg); l.w += seg.w; } else words.push({ s: [seg], w: seg.w }); glue = true; }));
+      pen('', size); const gap = pdf.getTextWidth(' '), out = []; let row = [], len = 0;
+      words.forEach(w => { if (row.length && len + gap + w.w > wide) { out.push(row); row = []; len = 0; } len += (row.length ? gap : 0) + w.w; row.push(w); }); if (row.length) out.push(row); out.gap = gap; return out;
+    };
+    const show = (rows, x, y, size, lead, color) => { rows.forEach((r, i) => { let at = x; r.forEach(w => { w.s.forEach(s => { pen(s.b ? 'bold' : '', size, color); pdf.text(s.t, at, y + i * lead); at += s.w; }); at += rows.gap; }); }); return y + rows.length * lead; };
+
+    /* cover */
+    pdf.setFillColor(...NAVY); pdf.rect(0, 0, W, H, 'F'); pdf.setFillColor(...GREEN); pdf.rect(0, H - 214, W, 5, 'F'); pdf.setFillColor(1, 44, 71); pdf.rect(0, H - 209, W, 209, 'F');
+    pdf.setFillColor(...WHITE); pdf.roundedRect(M, 74, 66, 66, 9, 9, 'F'); try { pdf.addImage(document.getElementById('logo').href, 'PNG', M + 6, 80, 54, 54); } catch (e) {}
+    pen('bold', 13, LIME); put('Work Portal, user manual', M, 330); pen('title', 46, WHITE); put(g.title, M, 384); pen('', 15, MIST); pdf.splitTextToSize(clean(g.lead), 380).forEach((t, i) => pdf.text(t, M, 414 + i * 21));
+    pen('title', 17, WHITE); put(g.firm, M, H - 150); pen('', 11, MIST); put('Chartered Accountants', M, H - 133); pen('', 10.5, MIST); put('Version ' + g.version + ', ' + g.date, M, H - 74); put(g.site, M, H - 58); pen('bold', 11.5, WHITE); put(g.by, R, H - 58, { align: 'right' });
+
+    /* the contents page is filled in at the end, when the page numbers are known */
+    pdf.addPage(); pdf.addPage(); let y = TOP; const where = [];
+    const page = () => { pdf.addPage(); y = TOP; }, room = n => { if (y + n > END) page(); };
+    const para = (runs, o = {}) => { const size = o.size || 10.5, lead = o.lead || 15.2, x = o.x || M, rows = lay(runs, R - x, size, o.bold); rows.forEach((r, i) => { room(lead * (i || rows.length < 2 ? 1 : 2)); const one = [r]; one.gap = rows.gap; if (!i && o.mark) o.mark(y); show(one, x, y, size, lead, o.color); y += lead; }); y += o.after === undefined ? 6 : o.after; };
+    const box = (label, runs, back, ink) => { const rows = lay(runs, R - M - 40, 10), high = rows.length * 14 + 33; room(high + 6); pdf.setFillColor(...back); pdf.roundedRect(M, y - 9, R - M, high, 6, 6, 'F'); pdf.setFillColor(...ink); pdf.rect(M, y - 9 + 6, 3, high - 12, 'F'); pen('bold', 9.5, ink); put(label, M + 18, y + 7); show(rows, M + 18, y + 22, 10, 14); y += high + 8; };
+    const table = b => {
+      const n = b.head.length, first = n === 2 ? 158 : (R - M) / n, at = i => M + (n === 2 ? (i ? first : 0) : i * first), wide = i => (n === 2 ? (i ? R - M - first : first) : first) - 16;
+      const row = (cells, head) => { const l = cells.map((c, i) => lay(c, wide(i), 9.8, head || i === 0)), high = Math.max(...l.map(x => x.length)) * 13.4 + 11; if (y + high > END) { page(); if (!head) row(b.head, true); } if (head) { pdf.setFillColor(...SKY); pdf.rect(M, y - 11, R - M, high, 'F'); } l.forEach((x, i) => show(x, at(i) + 8, y + 3, 9.8, 13.4, head || !i ? NAVY : INK)); y += high; pdf.setDrawColor(...HAIR); pdf.setLineWidth(0.6); pdf.line(M, y - 11, R, y - 11); };
+      room(62); row(b.head, true); b.rows.forEach(r => row(r)); y += 10;
+    };
+    g.chapters.forEach((c, k) => {
+      if (k && y > TOP) { if (y > H * 0.58) page(); else { y += 20; } }
+      where.push(pdf.getNumberOfPages()); if (pdf.outline) pdf.outline.add(null, c.no + '. ' + clean(c.title), { pageNumber: pdf.getNumberOfPages() });
+      pdf.setFillColor(...NAVY); pdf.roundedRect(M, y - 14, 34, 34, 7, 7, 'F'); pen('title', 16, WHITE); put(String(c.no), M + 17, y + 8.5, { align: 'center' }); pen('title', 21, NAVY); put(c.title, M + 48, y + 3); pen('', 10.5, SOFT); put(c.lead, M + 48, y + 19); y += 32; pdf.setDrawColor(...HAIR); pdf.setLineWidth(0.8); pdf.line(M, y, R, y); y += 24;
+      c.blocks.forEach((b, i) => {
+        const next = c.blocks[i + 1]; if (b.k === 'p' && next && (next.k === 'table' || next.k === 'steps' || next.k === 'list')) room(84); // an introduction stays with what it introduces
+        if (b.k === 'h') { room(next && next.k === 'p' && c.blocks[i + 2] && c.blocks[i + 2].k === 'table' ? 112 : 72); y += 8; pen('title', 14, NAVY); put(b.r.map(x => x.t).join(''), M, y); y += 20; }
+        else if (b.k === 'p') para(b.r); else if (b.k === 'tip') box('Good to know', b.r, SKY, NAVY); else if (b.k === 'rule') box('Important', b.r, SAND, AMBER); else if (b.k === 'table') table(b);
+        else if (b.k === 'steps') { b.items.forEach((r, i) => para(r, { x: M + 28, after: 7, mark: at => { pdf.setFillColor(...MINT); pdf.circle(M + 9, at - 3.5, 9, 'F'); pen('bold', 9.5, LEAF); pdf.text(String(i + 1), M + 9, at - 0.2, { align: 'center' }); } })); y += 4; }
+        else if (b.k === 'list') { b.items.forEach(r => para(r, { x: M + 18, after: 4, mark: at => { pdf.setFillColor(...GREEN); pdf.circle(M + 6, at - 3.5, 2, 'F'); } })); y += 5; }
+        else if (b.k === 'qa') { const a = lay(b.a, R - M, 10.5); room(22 + a.length * 15); para(b.q, { bold: true, color: NAVY, after: 1 }); para(b.a, { after: 11 }); }
+        else if (b.k === 'flow') { room(46); let x = M; b.items.forEach((t, i) => { pen('bold', 10, i ? NAVY : WHITE); const w = pdf.getTextWidth(clean(t)) + 24; if (x + w > R) { x = M; y += 34; } pdf.setDrawColor(...NAVY); pdf.setLineWidth(1); pdf.setFillColor(...(i ? WHITE : NAVY)); pdf.roundedRect(x, y - 13, w, 24, 12, 12, 'FD'); put(t, x + 12, y + 2.5); x += w; if (i < b.items.length - 1) { pdf.setDrawColor(...GREEN); pdf.setLineWidth(1.6); pdf.line(x + 9, y - 5, x + 13, y - 1); pdf.line(x + 13, y - 1, x + 9, y + 3); x += 22; } }); y += 34; }
+      });
+    });
+    pen('', 10, SOFT); room(60); y += 20; put('Work Portal ' + g.version + ', ' + g.date, W / 2, y, { align: 'center' }); pen('bold', 11, NAVY); put(g.by, W / 2, y + 16, { align: 'center' });
+
+    /* contents, then the head and foot of every page */
+    pdf.setPage(2); pen('title', 26, NAVY); put('Contents', M, TOP + 6); let cy = TOP + 44; const stepY = Math.min(32, (END - cy) / g.chapters.length);
+    g.chapters.forEach((c, i) => { pen('title', 13, GREEN); put(String(c.no), M, cy); pen('bold', 11.5, NAVY); put(c.title, M + 30, cy); pen('', 10, SOFT); put(String(where[i]), R, cy, { align: 'right' }); if (stepY > 26) put(c.lead, M + 30, cy + 13); pdf.setDrawColor(...HAIR); pdf.setLineWidth(0.5); pdf.line(M, cy + stepY - 14, R, cy + stepY - 14); pdf.link(M, cy - 12, R - M, stepY, { pageNumber: where[i] }); cy += stepY; });
+    const n = pdf.getNumberOfPages(); for (let i = 2; i <= n; i++) { pdf.setPage(i); pen('bold', 8.5, NAVY); put('Work Portal', M, 38); pen('', 8.5, SOFT); put(g.title, R, 38, { align: 'right' }); pdf.setDrawColor(...HAIR); pdf.setLineWidth(0.5); pdf.line(M, 46, R, 46); pdf.line(M, H - 40, R, H - 40); put(g.by, M, H - 27); put(i + ' of ' + n, R, H - 27, { align: 'right' }); }
+    return pdf.output('arraybuffer');
+  }
+
   async function makePdf(doc, receipts) {
+    if (doc.guide) return makeGuide(doc.guide);
     if (doc.inv) return makeInvoice(doc.inv, doc);
+    if (doc.letter) return makeLetter(doc.letter, doc);
     await lib('pdf'); await lib('table');
     const pdf = new jspdf.jsPDF({ orientation: doc.wide ? 'landscape' : 'portrait', unit: 'pt', format: 'a4', compress: true });
     const W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight(), M = 40, B = 46;
