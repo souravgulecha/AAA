@@ -126,7 +126,87 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
   const plain = v => String(v === undefined || v === null ? '' : v).replace(/₹\s?/g, 'Rs. ').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014\u2212]/g, '-').replace(/\u2026/g, '...').replace(/\u00a0/g, ' ').replace(/[^\x0a\x20-\x7e\xa1-\xff]+/g, '?');
   const NAVY = [2, 62, 99], GREEN = [88, 167, 62], INK = [38, 52, 61], SOFT = [97, 113, 124], LINE = [218, 228, 233];
 
+  /* ------------------------------ invoice ------------------------------
+   * A plain page: black type, thin rules, no coloured areas. If the typefaces
+   * cannot be loaded, the built-in letters are used and amounts show "Rs.". */
+  const FONTS = [
+    ['Body', 'normal', 'adobe-fonts/source-sans@3.052R/TTF/SourceSans3-Regular.ttf', 'sha384-UJ6ZTbBVoaf9b9JtBO8gAjQYVofJHGBd5jP8Xl+U/PVZjn5dSIyjxVZGtYbH1okg'],
+    ['Body', 'bold', 'adobe-fonts/source-sans@3.052R/TTF/SourceSans3-Semibold.ttf', 'sha384-cKbkwqTMPBkCkgCyKHlggrbkZbRi/d9c4F6lN5ChXph7AkInwD/wdZ/z4/EhDdA9'],
+    ['Title', 'normal', 'adobe-fonts/source-serif@4.005R/TTF/SourceSerif4-Semibold.ttf', 'sha384-XCJDibuEbTkHDsiUXlhl26B+NmQBTOihuI0YwAo5Vn4ANwAOir+s37NxanYDllbM']
+  ];
+  let fontFiles = null;
+  const loadFonts = () => fontFiles || (fontFiles = Promise.all(FONTS.map(f => fetch('https://cdn.jsdelivr.net/gh/' + f[2], { integrity: f[3], mode: 'cors' }).then(r => { if (!r.ok) throw new Error('font'); return r.arrayBuffer(); }).then(base64))).catch(() => { fontFiles = null; return null; }));
+
+  async function makeInvoice(v, doc) {
+    await lib('pdf'); await lib('table');
+    const pdf = new jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true }), W = 595.28, H = 841.89, M = 54, own = await loadFonts();
+    if (own) FONTS.forEach((f, i) => { const n = f[0] + f[1] + '.ttf'; pdf.addFileToVFS(n, own[i]); pdf.addFont(n, f[0], f[1]); });
+    const BLACK = [28, 32, 36], GREY = [96, 104, 110], HAIR = [214, 219, 222], X = 376, R = W - M; // X: the right-hand column
+    const clean = x => own ? String(x === undefined || x === null ? '' : x).replace(/\u00a0/g, ' ').replace(/[^\n\x20-\x7e\xa1-\u024f\u2010-\u2026\u20b9]+/g, '?') : plain(x), cash = x => String(x).replace(/^-?/, m => m + (own ? '\u20b9' : 'Rs. '));
+    const pen = (size, color, face) => { pdf.setFont(own ? (face === 'title' ? 'Title' : 'Body') : face === 'title' ? 'times' : 'helvetica', face === 'bold' || (face === 'title' && !own) ? 'bold' : 'normal'); pdf.setFontSize(size); pdf.setTextColor(...(color || BLACK)); };
+    const put = (t, x, y, o) => pdf.text(clean(t), x, y, o), right = (t, x, y) => put(t, x, y, { align: 'right' }), rule = (x, y, x2, w, c) => { pdf.setDrawColor(...(c || BLACK)); pdf.setLineWidth(w || 0.5); pdf.line(x, y, x2, y); };
+    const wrap = (t, w) => clean(t).split('\n').flatMap(l => pdf.splitTextToSize(l, w)), lines = (t, x, y, w, step) => { const l = wrap(t, w); l.forEach((s, i) => pdf.text(s, x, y + i * step)); return y + l.length * step; };
+    const face = b => ({ font: own ? 'Body' : 'helvetica', fontStyle: b ? 'bold' : 'normal' });
+    pdf.setProperties({ title: clean('Invoice ' + (v.no || 'draft') + ' ' + v.to.name), author: clean(v.firm.name) });
+
+    /* the foot is worked out first, because it decides how much room the page has */
+    pen(8); const chain = l => l.reduce((o, x) => { const last = o[o.length - 1], t = last ? last + '   |   ' + x : x; if (last && pdf.getTextWidth(clean(t)) > R - M) o.push(x); else if (last) o[o.length - 1] = t; else o.push(x); return o; }, []);
+    const f0 = v.foot || { branches: [], last: [v.firm.name, v.firm.pan && 'PAN ' + v.firm.pan, v.firm.frn && 'FRN ' + v.firm.frn].filter(Boolean) }, foot = chain(f0.branches).concat(chain(f0.last)); if (!foot.length || pdf.getTextWidth(clean(foot[foot.length - 1])) > R - M - 60) foot.push('');
+    const FOOT = H - 35 - (foot.length - 1) * 11.5, END = FOOT - 23; // baseline of its first line, and the end of the room for the text
+
+    /* letterhead */
+    try { pdf.addImage(document.getElementById('logo').href, 'PNG', M - 3, 40, 42, 42); } catch (e) {}
+    pen(16, NAVY, 'title'); put(v.firm.name, M + 50, 60); pen(9.5, GREY); put('Chartered Accountants', M + 50, 74);
+    pen(8.5, GREY); let a = lines(v.firm.address, X, 52, R - X, 11.5); [v.firm.phone, v.firm.email].filter(Boolean).forEach(t => { a = lines(t, X, a, R - X, 11.5); });
+    if (v.firm.gstin) { pen(8.5, BLACK); put('GSTIN ' + v.firm.gstin, X, a + 3); a += 14.5; }
+
+    /* title, client and details */
+    let y = Math.max(a, 96) + 42; pen(24); put(v.status === 'Draft' ? 'Draft invoice' : v.status === 'Cancelled' ? 'Tax invoice, cancelled' : 'Tax invoice', M, y); y += 34;
+    pen(8.5, GREY); put('Bill to', M, y); pen(11, BLACK, 'bold'); let l = lines(v.to.name, M, y + 15, X - M - 40, 14); pen(9.5); l = lines(v.to.address, M, l + 1, X - M - 60, 12.5); l = lines([v.to.gstin ? 'GSTIN ' + v.to.gstin : 'GSTIN not registered', v.to.pan ? 'PAN ' + v.to.pan : ''].filter(Boolean).join('\n'), M, l + 3, X - M - 60, 12.5);
+    let r = y; [['Invoice number', v.no || 'Given when issued'], ['Invoice date', v.date], ['Due date', v.due], ['Period of service', v.period], ['Place of supply', v.pos], ['Reverse charge', 'No'], ['Status', v.paid ? 'Paid in full' : '']].filter(x => x[1]).forEach((x, i) => { pen(9, GREY); put(x[0], X, r); pen(9, BLACK, i ? '' : 'bold'); r = lines(x[1], X + 76, r, R - X - 76, 11.5) + 3.5; });
+    y = Math.max(l, r) + 20;
+
+    /* services */
+    const again = () => { if (pdf.getNumberOfPages() > 1) { pen(8.5, GREY); put(v.firm.name, M, 40); right('Invoice ' + (v.no || 'draft') + ', continued', R, 40); } };
+    pdf.autoTable({
+      startY: y, margin: { left: M, right: M, top: 56, bottom: H - END + 14 }, theme: 'plain', head: [['Professional services', 'SAC', 'GST', own ? 'Amount (\u20b9)' : 'Amount (Rs.)']], body: v.lines.map(x => [clean(x.desc), x.sac, x.rate, x.amount]), rowPageBreak: 'avoid', didDrawPage: again,
+      styles: Object.assign(face(), { fontSize: 10, textColor: BLACK, cellPadding: { top: 8, bottom: 8, left: 0, right: 0 }, valign: 'top' }), headStyles: Object.assign(face(true), { fontSize: 9, cellPadding: { top: 0, bottom: 6, left: 0, right: 0 } }),
+      columnStyles: { 0: { cellPadding: { top: 8, bottom: 8, left: 0, right: 24 } }, 1: { cellWidth: 56 }, 2: { cellWidth: 40, halign: 'right' }, 3: { cellWidth: 100, halign: 'right' } },
+      didParseCell: c => { if (c.section === 'head' && c.column.index > 1) c.cell.styles.halign = 'right'; },
+      didDrawCell: c => { const b = c.cell.y + c.cell.height; if (c.section === 'head') rule(c.cell.x, b, c.cell.x + c.cell.width, 0.9); else if (c.section === 'body') rule(c.cell.x, b, c.cell.x + c.cell.width, 0.4, HAIR); }
+    });
+    y = pdf.lastAutoTable.finalY + 20;
+    const room = n => { if (y + n > END) { pdf.addPage(); again(); y = 72; } };
+
+    /* amounts, with the words beside them */
+    const sum = [['Total before tax', v.taxable]]; v.rates.forEach(x => { if (v.split) sum.push(['CGST ' + x.rate / 2 + '%', x.cgst], ['SGST ' + x.rate / 2 + '%', x.sgst]); else sum.push(['IGST ' + x.rate + '%', x.igst]); }); if (v.round) sum.push(['Round off', v.round]);
+    const after = [v.received && ['Amount received', v.received], v.tds && ['TDS deducted', v.tds], v.balance && ['Balance due', v.balance]].filter(Boolean);
+    room(sum.length * 16 + after.length * 16 + 44); pen(8.5, GREY); put('Amount in words', M, y); pen(9.5); lines(v.words, M, y + 14, X - M - 60, 12.5);
+    sum.forEach(x => { pen(9.5, GREY); put(x[0], X, y); pen(9.5); right(x[1], R, y); y += 16; });
+    y -= 5; rule(X, y, R, 0.6); y += 17; pen(12, BLACK, 'bold'); put('Total', X, y); right(cash(v.total), R, y); y += 8; rule(X, y, R, 0.6); rule(X, y + 2.2, R, 0.6); y += 18;
+    after.forEach(x => { const d = x[0] === 'Balance due'; pen(9.5, d ? BLACK : GREY, d ? 'bold' : ''); put(x[0], X, y); pen(9.5, BLACK, d ? 'bold' : ''); right(x[1], R, y); y += 16; });
+    y += 30;
+
+    /* payment and signature */
+    pen(9); const bank = v.bank ? wrap(v.bank, X - M - 60) : [], small = [v.lut, v.note, v.terms].filter(Boolean).flatMap((t, i) => (i ? [''] : []).concat(wrap(t, X - M - 60))), who = wrap(v.sign || 'Authorised signatory', R - X), left = (bank.length ? 16 + bank.length * 12.5 + 14 : 0) + (small.length ? 14 + small.length * 11.5 : 0);
+    const need = Math.max(left, 74 + who.length * 12); if (y + need > END && y - 16 + need <= END) y -= 16; room(need); let q = y;
+    if (bank.length) { pen(9, BLACK, 'bold'); put('Payment details', M, q); pen(9); bank.forEach((s, i) => pdf.text(s, M, q + 15 + i * 12.5)); q += 15 + bank.length * 12.5 + 14; }
+    if (small.length) { pen(9, BLACK, 'bold'); put(v.terms && !v.lut && !v.note ? 'Terms' : 'Notes and terms', M, q); pen(8.5, GREY); small.forEach((s, i) => pdf.text(s, M, q + 14 + i * 11.5)); }
+    pen(9); lines('For ' + v.firm.name, X, y, R - X, 12); if (v.signed) try { const q = pdf.getImageProperties(v.signed), k = Math.min(150 / q.width, 44 / q.height); pdf.addImage(v.signed, 'PNG', X, y + 57 - q.height * k, q.width * k, q.height * k, undefined, 'FAST'); } catch (e) { console.warn('Signature not printed', e); }
+    rule(X, y + 56, R, 0.5); pen(9); who.forEach((s, i) => pdf.text(s, X, y + 69 + i * 12));
+
+    /* every page: foot, and the mark of an invoice that is not valid */
+    const n = pdf.getNumberOfPages();
+    for (let i = 1; i <= n; i++) {
+      pdf.setPage(i);
+      if (v.status !== 'Issued') { pdf.saveGraphicsState(); pdf.setGState(new pdf.GState({ opacity: 0.1 })); pen(v.status === 'Draft' ? 140 : 96, [90, 90, 90]); const t = v.status.toUpperCase(), w = pdf.getTextWidth(t), g = 35 * Math.PI / 180; pdf.text(t, W / 2 - w / 2 * Math.cos(g) + 20, H / 2 + w / 2 * Math.sin(g) + 30, { angle: 35 }); pdf.restoreGraphicsState(); }
+      rule(M, FOOT - 13, R, 0.4, HAIR); pen(8, GREY); foot.forEach((t, k) => put(t, M, FOOT + k * 11.5)); right('Page ' + i + ' of ' + n, R, H - 35);
+    }
+    return pdf.output('arraybuffer');
+  }
+
   async function makePdf(doc, receipts) {
+    if (doc.inv) return makeInvoice(doc.inv, doc);
     await lib('pdf'); await lib('table');
     const pdf = new jspdf.jsPDF({ orientation: doc.wide ? 'landscape' : 'portrait', unit: 'pt', format: 'a4', compress: true });
     const W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight(), M = 40, B = 46;
