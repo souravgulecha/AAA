@@ -35,13 +35,14 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbw0aFKo3ScbKL49Mtxm
 
 (function () {
   const frame = document.getElementById('app'), wait = document.getElementById('wait'), text = document.getElementById('text');
-  if (!WEB_APP_URL) { text.textContent = 'Setup is not finished: add the web app address in index.html.'; return; }
+  if (!WEB_APP_URL) { text.textContent = 'Setup is not finished: add the web app address in Job_Portal.html.'; return; }
   // Links in e-mails look like ?view=test&id=AAM-26-0001. Only these values are passed on.
   const from = new URLSearchParams(location.search), to = new URL(WEB_APP_URL);
   const view = from.get('view'), id = from.get('id');
-  if (['apply', 'test', 'status', 'admin'].includes(view)) to.searchParams.set('view', view);
+  // The dashboard asks for a password, so it opens at Google's own address, not inside this page.
+  if (view === 'admin') { to.searchParams.set('view', 'admin'); location.replace(to.href); return; }
+  if (['apply', 'test', 'status', 'privacy'].includes(view)) to.searchParams.set('view', view);
   if (id && /^[\w-]{3,20}$/.test(id)) to.searchParams.set('id', id);
-  if (view === 'admin') document.title = 'Recruitment Dashboard | Arasu and Arunachalam LLP';
   const slow = setTimeout(function () {
     text.innerHTML = 'This is taking longer than usual. <a href="' + to.href.replace(/&/g, '&amp;') + '">Open the portal directly</a>';
   }, 15000);
