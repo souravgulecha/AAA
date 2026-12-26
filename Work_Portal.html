@@ -56,7 +56,7 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
   };
 
   const FN = {
-    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 3, keys: await hasKeys() }; },
+    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 4, keys: await hasKeys() }; },
     passkey: a => passkey(a),
     reload() { setTimeout(() => location.reload(), 50); return true; },
     set: store.set, del: store.del,
@@ -149,7 +149,7 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
     const put = (t, x, y, o) => pdf.text(clean(t), x, y, o), right = (t, x, y) => put(t, x, y, { align: 'right' }), rule = (x, y, x2, w, c) => { pdf.setDrawColor(...(c || BLACK)); pdf.setLineWidth(w || 0.5); pdf.line(x, y, x2, y); };
     const wrap = (t, w) => clean(t).split('\n').flatMap(l => pdf.splitTextToSize(l, w)), lines = (t, x, y, w, step) => { const l = wrap(t, w); l.forEach((s, i) => pdf.text(s, x, y + i * step)); return y + l.length * step; };
     const face = b => ({ font: own ? 'Body' : 'helvetica', fontStyle: b ? 'bold' : 'normal' });
-    pdf.setProperties({ title: clean('Invoice ' + (v.no || 'draft') + ' ' + v.to.name), author: clean(v.firm.name) });
+    pdf.setProperties({ title: clean((v.what || 'Invoice') + ' ' + (v.no || 'draft') + ' ' + v.to.name), author: clean(v.firm.name) });
 
     /* the foot is worked out first, because it decides how much room the page has */
     pen(8); const chain = l => l.reduce((o, x) => { const last = o[o.length - 1], t = last ? last + '   |   ' + x : x; if (last && pdf.getTextWidth(clean(t)) > R - M) o.push(x); else if (last) o[o.length - 1] = t; else o.push(x); return o; }, []);
@@ -163,13 +163,13 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
     if (v.firm.gstin) { pen(8.5, BLACK); put('GSTIN ' + v.firm.gstin, X, a + 3); a += 14.5; }
 
     /* title, client and details */
-    let y = Math.max(a, 96) + 42; pen(24); put(v.status === 'Draft' ? 'Draft invoice' : v.status === 'Cancelled' ? 'Tax invoice, cancelled' : 'Tax invoice', M, y); y += 34;
+    let y = Math.max(a, 96) + 42; pen(24); put(v.title ? v.title : v.status === 'Draft' ? 'Draft invoice' : v.status === 'Cancelled' ? 'Tax invoice, cancelled' : 'Tax invoice', M, y); y += 34;
     pen(8.5, GREY); put('Bill to', M, y); pen(11, BLACK, 'bold'); let l = lines(v.to.name, M, y + 15, X - M - 40, 14); pen(9.5); l = lines(v.to.address, M, l + 1, X - M - 60, 12.5); l = lines([v.to.gstin ? 'GSTIN ' + v.to.gstin : 'GSTIN not registered', v.to.pan ? 'PAN ' + v.to.pan : ''].filter(Boolean).join('\n'), M, l + 3, X - M - 60, 12.5);
-    let r = y; [['Invoice number', v.no || 'Given when issued'], ['Invoice date', v.date], ['Due date', v.due], ['Period of service', v.period], ['Place of supply', v.pos], ['Reverse charge', 'No'], ['Status', v.paid ? 'Paid in full' : '']].filter(x => x[1]).forEach((x, i) => { pen(9, GREY); put(x[0], X, r); pen(9, BLACK, i ? '' : 'bold'); r = lines(x[1], X + 76, r, R - X - 76, 11.5) + 3.5; });
+    let r = y; (v.facts || [['Invoice number', v.no || 'Given when issued'], ['Invoice date', v.date], ['Due date', v.due], ['Period of service', v.period], ['Place of supply', v.pos], ['Reverse charge', 'No'], ['Status', v.paid ? 'Paid in full' : '']]).filter(x => x[1]).forEach((x, i) => { pen(9, GREY); put(x[0], X, r); pen(9, BLACK, i ? '' : 'bold'); r = lines(x[1], X + 76, r, R - X - 76, 11.5) + 3.5; });
     y = Math.max(l, r) + 20;
 
     /* services */
-    const again = () => { if (pdf.getNumberOfPages() > 1) { pen(8.5, GREY); put(v.firm.name, M, 40); right('Invoice ' + (v.no || 'draft') + ', continued', R, 40); } };
+    const again = () => { if (pdf.getNumberOfPages() > 1) { pen(8.5, GREY); put(v.firm.name, M, 40); right((v.what || 'Invoice') + ' ' + (v.no || 'draft') + ', continued', R, 40); } };
     pdf.autoTable({
       startY: y, margin: { left: M, right: M, top: 56, bottom: H - END + 14 }, theme: 'plain', head: [['Professional services', 'SAC', 'GST', own ? 'Amount (\u20b9)' : 'Amount (Rs.)']], body: v.lines.map(x => [clean(x.desc), x.sac, x.rate, x.amount]), rowPageBreak: 'avoid', didDrawPage: again,
       styles: Object.assign(face(), { fontSize: 10, textColor: BLACK, cellPadding: { top: 8, bottom: 8, left: 0, right: 0 }, valign: 'top' }), headStyles: Object.assign(face(true), { fontSize: 9, cellPadding: { top: 0, bottom: 6, left: 0, right: 0 } }),
@@ -182,7 +182,7 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
 
     /* amounts, with the words beside them */
     const sum = [['Total before tax', v.taxable]]; v.rates.forEach(x => { if (v.split) sum.push(['CGST ' + x.rate / 2 + '%', x.cgst], ['SGST ' + x.rate / 2 + '%', x.sgst]); else sum.push(['IGST ' + x.rate + '%', x.igst]); }); if (v.round) sum.push(['Round off', v.round]);
-    const after = [v.received && ['Amount received', v.received], v.tds && ['TDS deducted', v.tds], v.balance && ['Balance due', v.balance]].filter(Boolean);
+    const after = [v.received && ['Amount received', v.received], v.tds && ['TDS deducted', v.tds], v.credited && ['Credit notes', v.credited], v.balance && ['Balance due', v.balance]].filter(Boolean);
     room(sum.length * 16 + after.length * 16 + 44); pen(8.5, GREY); put('Amount in words', M, y); pen(9.5); lines(v.words, M, y + 14, X - M - 60, 12.5);
     sum.forEach(x => { pen(9.5, GREY); put(x[0], X, y); pen(9.5); right(x[1], R, y); y += 16; });
     y -= 5; rule(X, y, R, 0.6); y += 17; pen(12, BLACK, 'bold'); put('Total', X, y); right(cash(v.total), R, y); y += 8; rule(X, y, R, 0.6); rule(X, y + 2.2, R, 0.6); y += 18;
