@@ -57,7 +57,7 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
   };
 
   const FN = {
-    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 5, keys: await hasKeys() }; },
+    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 6, keys: await hasKeys() }; },
     passkey: a => passkey(a),
     reload() { setTimeout(() => location.reload(), 50); return true; },
     set: store.set, del: store.del,
@@ -227,6 +227,75 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
     return pdf.output('arraybuffer');
   }
 
+  /* ------------------------------ voucher for a client ------------------------------
+   * An employee hands it to the client who pays the expenses back. It looks like the
+   * invoice, without any tax. The bills follow, each with its number at the top. */
+  async function makeVoucher(v, bills) {
+    await lib('pdf'); await lib('table'); if (bills.some(b => b.mime === 'application/pdf')) await lib('merge');
+    const pdf = new jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true }), W = 595.28, H = 841.89, M = 54, R = W - M, X = 376, own = await loadFonts(FONTS, 'invoice');
+    if (own) FONTS.forEach((f, i) => { const n = f[0] + f[1] + '.ttf'; pdf.addFileToVFS(n, own[i]); pdf.addFont(n, f[0], f[1]); });
+    const BLACK = [28, 32, 36], GREY = [96, 104, 110], HAIR = [214, 219, 222];
+    const clean = x => own ? String(x === undefined || x === null ? '' : x).replace(/\u00a0/g, ' ').replace(/[^\n\x20-\x7e\xa1-\u024f\u2010-\u2026\u20b9]+/g, '?') : plain(x), cash = x => (own ? '\u20b9' : 'Rs. ') + x;
+    const pen = (size, color, face) => { pdf.setFont(own ? (face === 'title' ? 'Title' : 'Body') : face === 'title' ? 'times' : 'helvetica', face === 'bold' || (face === 'title' && !own) ? 'bold' : 'normal'); pdf.setFontSize(size); pdf.setTextColor(...(color || BLACK)); };
+    const put = (t, x, y, o) => pdf.text(clean(t), x, y, o), right = (t, x, y) => put(t, x, y, { align: 'right' }), rule = (x, y, x2, w, c) => { pdf.setDrawColor(...(c || BLACK)); pdf.setLineWidth(w || 0.5); pdf.line(x, y, x2, y); };
+    const lines = (t, x, y, w, step) => { const l = clean(t).split('\n').flatMap(s => pdf.splitTextToSize(s, w)); l.forEach((s, i) => pdf.text(s, x, y + i * step)); return y + l.length * step; };
+    const face = b => ({ font: own ? 'Body' : 'helvetica', fontStyle: b ? 'bold' : 'normal' });
+    pdf.setProperties({ title: clean('Reimbursement voucher ' + v.no + ' ' + v.to.name), author: clean(v.firm.name) });
+    pen(8); const chain = l => l.reduce((o, x) => { const last = o[o.length - 1], t = last ? last + '   |   ' + x : x; if (last && pdf.getTextWidth(clean(t)) > R - M) o.push(x); else if (last) o[o.length - 1] = t; else o.push(x); return o; }, []);
+    const foot = chain(v.foot.branches).concat(chain(v.foot.last)); if (!foot.length || pdf.getTextWidth(clean(foot[foot.length - 1])) > R - M - 60) foot.push('');
+    const FOOT = H - 35 - (foot.length - 1) * 11.5, END = FOOT - 23;
+
+    /* letterhead, title, client and details */
+    try { pdf.addImage(document.getElementById('logo').href, 'PNG', M - 3, 40, 42, 42); } catch (e) {}
+    pen(16, NAVY, 'title'); put(v.firm.name, M + 50, 58); pen(9.5, GREY); put('Chartered Accountants', M + 50, 72);
+    pen(8.5, GREY); let a = lines(String(v.firm.address || '').split(/\n/).map(t => t.trim().replace(/,$/, '')).filter(Boolean).join(', '), M + 50, 86, R - M - 50, 11.5); a = lines([v.firm.phone, v.firm.email].filter(Boolean).join('   |   '), M + 50, a, R - M - 50, 11.5);
+    let y = Math.max(a, 96) + 40; pen(24); put('Reimbursement voucher', M, y); y += 34;
+    pen(8.5, GREY); put('To', M, y); pen(11, BLACK, 'bold'); let l = lines(v.to.name, M, y + 15, X - M - 40, 14); pen(9.5); if (v.to.address) l = lines(v.to.address, M, l + 1, X - M - 60, 12.5); if (v.to.attn) l = lines('Attention: ' + v.to.attn, M, l + 3, X - M - 60, 12.5);
+    let r = y; [['Voucher number', v.no], ['Date', v.date], ['Assignment', v.work], ['Period', v.period]].forEach((x, i) => { pen(9, GREY); put(x[0], X, r); pen(9, BLACK, i ? '' : 'bold'); r = lines(x[1], X + 76, r, R - X - 76, 11.5) + 3.5; });
+    y = Math.max(l, r) + 14; pen(10); y = lines('Expenses paid by ' + v.who + (v.post ? ', ' + v.post + ',' : '') + ' in the course of this assignment, claimed at actual cost.', M, y, R - M, 13.5) + 12;
+
+    /* expenses */
+    const some = v.lines.some(x => x.bill), again = () => { if (pdf.getNumberOfPages() > 1) { pen(8.5, GREY); put(v.firm.name, M, 40); right('Reimbursement voucher ' + v.no + ', continued', R, 40); } }, last = some ? 4 : 3;
+    pdf.autoTable({
+      startY: y, margin: { left: M, right: M, top: 56, bottom: H - END + 14 }, theme: 'plain', head: [['Date', 'Expense', 'Particulars'].concat(some ? ['Bill'] : [], own ? 'Amount (\u20b9)' : 'Amount (Rs.)')], body: v.lines.map(x => [x.date, clean(x.type), clean(x.desc)].concat(some ? [x.bill ? 'Annexure ' + x.bill : '-'] : [], x.amount)), rowPageBreak: 'avoid', didDrawPage: again,
+      styles: Object.assign(face(), { fontSize: 9.5, textColor: BLACK, cellPadding: { top: 7, bottom: 7, left: 0, right: 12 }, valign: 'top' }), headStyles: Object.assign(face(true), { fontSize: 9, cellPadding: { top: 0, bottom: 6, left: 0, right: 12 } }),
+      columnStyles: Object.assign({ 0: { cellWidth: 70 }, 1: { cellWidth: 92 }, [last]: { cellWidth: 84, halign: 'right', cellPadding: { top: 7, bottom: 7, left: 0, right: 0 } } }, some ? { 3: { cellWidth: 70 } } : {}),
+      didParseCell: c => { if (c.section === 'head' && c.column.index === last) { c.cell.styles.halign = 'right'; c.cell.styles.cellPadding = { top: 0, bottom: 6, left: 0, right: 0 }; } },
+      didDrawCell: c => { const b = c.cell.y + c.cell.height; if (c.section === 'head') rule(c.cell.x, b, c.cell.x + c.cell.width, 0.9); else if (c.section === 'body') rule(c.cell.x, b, c.cell.x + c.cell.width, 0.4, HAIR); }
+    });
+    y = pdf.lastAutoTable.finalY + 24;
+
+    /* total, payee and signature, and the part that the client fills in: always together */
+    const n = v.lines.filter(x => x.bill).length, more = [v.approved && ['Approved by', v.approved], n && ['Enclosed', n === 1 ? '1 bill, Annexure 1' : n + ' bills, Annexure 1 ' + (n === 2 ? 'and ' : 'to ') + n]].filter(Boolean), high = 13 + v.pay.length * 12.5 + 26 + more.length * 12.5; if (y + 50 + Math.max(high, 107) + 79 > END) { pdf.addPage(); again(); y = 76; }
+    pen(8.5, GREY); put('Amount in words', M, y); pen(9.5); lines(v.words, M, y + 14, X - M - 24, 12.5);
+    pen(12, BLACK, 'bold'); put('Total', X, y + 6); right(cash(v.total), R, y + 6); rule(X, y - 11, R, 0.6); rule(X, y + 14, R, 0.6); rule(X, y + 16.2, R, 0.6); y += 50;
+    let q = y; const pair = x => { if (x[0]) { pen(9, GREY); put(x[0], M, q); } pen(9); q = lines(x[1], x[0] ? M + 82 : M, q, X - M - 40 - (x[0] ? 82 : 0), 12.5); };
+    pen(9, BLACK, 'bold'); put('Pay to', M, q); q += 13; v.pay.forEach(pair); pen(9, BLACK, 'bold'); q = lines(v.how, M, q + 4, X - M - 40, 12) + 10; more.forEach(pair);
+    pen(9); put('Claimed by', X, y); if (v.signed) try { const p = pdf.getImageProperties(v.signed), k = Math.min(150 / p.width, 44 / p.height); pdf.addImage(v.signed, 'PNG', X, y + 57 - p.height * k, p.width * k, p.height * k, undefined, 'FAST'); } catch (e) { console.warn('Signature not printed', e); }
+    rule(X, y + 58, R, 0.5); pen(9); let s = lines(v.who + (v.post ? '\n' + v.post : ''), X, y + 71, R - X, 12); if (v.signedOn) { pen(9, GREY); put('Signed on ' + v.signedOn, X, s); s += 12; }
+    y = Math.max(q, s) + 8; rule(M, y, R, 0.4, HAIR); y += 17; pen(9, BLACK, 'bold'); put('Payment by the client', M, y); y += 40;
+    const w = (R - M - 40) / 3; ['Paid on', 'Bank or UPI reference', 'Signature'].forEach((t, i) => { const x = M + i * (w + 20); rule(x, y, x + w, 0.5); pen(8.5, GREY); put(t, x, y + 12); });
+
+    /* the bills, in the order of their numbers; pages of a PDF are put in afterwards */
+    const TOP = 92, inner = [], room = [R - M, END - TOP];
+    const head = (i, more) => { const x = v.lines.find(z => z.bill === i + 1) || {}; pdf.addPage(); pen(14, BLACK, 'title'); put('Annexure ' + (i + 1), M, 54); pen(9, GREY); right('Voucher ' + v.no + more, R, 54); pen(9.5); put(pdf.splitTextToSize(clean([x.date, x.type, x.desc].filter(Boolean).join(', ')), R - M - 100)[0], M, 70); pen(9.5, BLACK, 'bold'); right(cash(x.amount), R, 70); rule(M, 79, R, 0.6); };
+    for (let i = 0; i < bills.length; i++) {
+      const b = bills[i], bad = () => new Error('Bill ' + (i + 1) + ' could not be read. Make the voucher without the bills, or ask for the bill as a photo.');
+      if (b.mime === 'application/pdf') { let src; try { src = await PDFLib.PDFDocument.load(Uint8Array.from(atob(b.data), c => c.charCodeAt(0))); } catch (e) { throw bad(); } const pages = src.getPages(); pages.forEach((p, k) => { head(i, pages.length > 1 ? ', page ' + (k + 1) + ' of ' + pages.length : ''); inner.push([pdf.getNumberOfPages() - 1, p, bad]); }); continue; }
+      const src = 'data:' + b.mime + ';base64,' + b.data, img = await new Promise((ok, no) => { const m = new Image(); m.onload = () => ok(m); m.onerror = () => no(bad()); m.src = src; }), k = Math.min(room[0] / img.width, room[1] / img.height, 1);
+      head(i, ''); pdf.addImage(src, b.mime === 'image/png' ? 'PNG' : 'JPEG', M, TOP, img.width * k, img.height * k);
+    }
+    const all = pdf.getNumberOfPages(); for (let i = 1; i <= all; i++) { pdf.setPage(i); rule(M, FOOT - 13, R, 0.4, HAIR); pen(8, GREY); foot.forEach((t, k) => put(t, M, FOOT + k * 11.5)); right('Page ' + i + ' of ' + all, R, H - 35); }
+    if (!inner.length) return pdf.output('arraybuffer');
+    const out = await PDFLib.PDFDocument.load(pdf.output('arraybuffer'));
+    for (const [at, p, bad] of inner) try {
+      const c = p.getCropBox(), turn = ((p.getRotation().angle % 360) + 360) % 360, side = turn % 180 !== 0, k = Math.min(room[0] / (side ? c.height : c.width), room[1] / (side ? c.width : c.height), 1), pw = c.width * k, ph = c.height * k, dw = side ? ph : pw, dh = side ? pw : ph, x = M, low = H - TOP - dh;
+      const e = await out.embedPage(p, { left: c.x, bottom: c.y, right: c.x + c.width, top: c.y + c.height });
+      out.getPage(at).drawPage(e, { x: turn === 180 || turn === 270 ? x + dw : x, y: turn === 90 || turn === 180 ? low + dh : low, width: pw, height: ph, rotate: PDFLib.degrees(-turn) });
+    } catch (e) { console.warn(e); throw bad(); }
+    return out.save();
+  }
+
   /* ------------------------------ letters ------------------------------
    * Agreements and letters on the letterhead of the firm. The first page has the
    * letterhead, the others only a foot with the page number. */
@@ -346,6 +415,7 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
   async function makePdf(doc, receipts) {
     if (doc.guide) return makeGuide(doc.guide);
     if (doc.inv) return makeInvoice(doc.inv, doc);
+    if (doc.voucher) return makeVoucher(doc.voucher, receipts);
     if (doc.letter) return makeLetter(doc.letter, doc);
     await lib('pdf'); await lib('table');
     const pdf = new jspdf.jsPDF({ orientation: doc.wide ? 'landscape' : 'portrait', unit: 'pt', format: 'a4', compress: true });
