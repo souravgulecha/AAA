@@ -30,10 +30,11 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0;opacity:0;transiti
 const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2v5XdLELmuQqjxXOpN4QRPpeGaTL6TW4I4z4WRBuKC6V-JTA/exec';
 
 /* All screens come from the Apps Script address above and run in the frame.
- * This page only helps them with three things:
+ * This page only helps them with four things:
  * 1. it keeps entries that are not saved yet on this device,
  * 2. it turns reports into PDF files, so Google's limits do not matter,
- * 3. it asks the device for a fingerprint, face or PIN, which browsers allow only here.
+ * 3. it asks the device for a fingerprint, face or PIN, which browsers allow only here,
+ * 4. it passes questions to the Tally connector on this computer, for people who may use Tally.
  * It never talks to the server itself. Developed by Sourav */
 (function () {
   const frame = document.getElementById('app'), wait = document.getElementById('wait'), text = document.getElementById('text');
@@ -56,13 +57,16 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
   };
 
   const FN = {
-    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 4, keys: await hasKeys() }; },
+    async hello() { ready = true; clearTimeout(slow); frame.classList.add('on'); wait.style.opacity = 0; setTimeout(() => wait.remove(), 500); let can = true; try { store.set({ key: 'test', value: '1' }); store.del({ key: 'test' }); } catch (e) { can = false; } return { store: store.all(), canStore: can, v: 5, keys: await hasKeys() }; },
     passkey: a => passkey(a),
     reload() { setTimeout(() => location.reload(), 50); return true; },
     set: store.set, del: store.del,
     busy(a) { busy = a.n; return true; },
     async pdf(a) { const bytes = await makePdf(a.doc, a.receipts || []); const name = fileName(a.doc.file) + '.pdf'; if (a.save) { download(new Blob([bytes], { type: 'application/pdf' }), name); return { name }; } return { name, data: await base64(bytes) }; },
     save(a) { const raw = atob(a.data), b = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) b[i] = raw.charCodeAt(i); const end = { 'application/pdf': '.pdf', 'image/png': '.png', 'image/jpeg': '.jpg' }[a.mime]; if (!end) throw new Error('This kind of file cannot be saved.'); download(new Blob([b], { type: a.mime }), fileName(a.name) + end); return true; },
+    /* The connector is a small program next to Tally. It listens on this computer only. xml = what is asked; without it, only whether it runs. */
+    tally: a => connector(a),
+    xml(a) { download(new Blob([a.text], { type: 'text/xml;charset=utf-8' }), fileName(a.name) + '.xml'); return true; },
     file(a) { download(new Blob(['\ufeff' + a.text], { type: 'text/csv;charset=utf-8' }), fileName(a.name) + '.csv'); return true; }
   };
 
@@ -84,6 +88,22 @@ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxQ_VE6HalJjSx65Mu2
       'Google is taking longer than usual. <a href="">Try again</a>. If it keeps happening, you may be signed in to several Google accounts: open this page in a private window.';
   }, 20000);
   frame.src = url.href;
+
+  /* ------------------------------ Tally connector ------------------------------ */
+  async function connector(a) {
+    const init = { mode: 'cors', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(a.xml ? 130000 : 60000) }; // the first time, the browser waits for the person's answer
+    if (a.xml) Object.assign(init, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: a.xml });
+    let r;
+    try { r = await fetch('http://127.0.0.1:9100' + (a.xml ? '/tally' : '/status'), init); }
+    catch (e) {
+      if (e.name === 'TimeoutError') throw new Error(a.xml ? 'Tally did not answer in time.' : 'The Tally connector did not answer. If the browser asks whether this website may reach apps on this device, allow it.');
+      const may = (await Promise.all(['loopback-network', 'local-network-access'].map(name => navigator.permissions.query({ name }).then(p => p.state, () => '')))).includes('denied');
+      throw new Error('The Tally connector is not running on this computer.' + (may ? ' If its window is open, the browser blocks this website: click the icon left of the address and allow access to apps on this device.' : ''));
+    }
+    const out = await r.json().catch(() => ({ ok: false, error: 'The connector gave an answer that could not be read.' }));
+    if (!out.ok) throw new Error(out.error || 'The connector refused the request.');
+    return out;
+  }
 
   /* ------------------------------ fingerprint, face or PIN ------------------------------
    * The device keeps the secret key. This page passes on a question from the server and
